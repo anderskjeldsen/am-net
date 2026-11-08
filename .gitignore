@@ -4,3 +4,5 @@ builds/*
 .DS_Store
 examples/*/builds/*
 amlc.jar
+# amlc clones dependencies here at build time
+dependencies/
