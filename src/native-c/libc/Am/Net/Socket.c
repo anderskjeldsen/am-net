@@ -75,6 +75,24 @@ static void am_net_register_fd(int fd) {
     pthread_mutex_unlock(&s_open_fds_lock);
 }
 
+// Writing to a connection the peer has closed raises SIGPIPE, which kills the
+// whole process before any error can be returned. Darwin turns that off per
+// socket; Linux per send.
+#ifdef MSG_NOSIGNAL
+#define AM_NET_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define AM_NET_SEND_FLAGS 0
+#endif
+
+static void am_net_no_sigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const void *) &on, sizeof(on));
+#else
+    (void) fd;
+#endif
+}
+
 static void am_net_unregister_fd(int fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&s_open_fds_lock);
@@ -195,6 +213,7 @@ function_result Am_Net_Socket_createSocket_0(aobject * const this, int addressFa
 		goto __exit;
 	}
 
+	am_net_no_sigpipe(s);
 	this->object_properties.class_object_properties.object_data.value.int_value = s;
 	// Register in the shutdown-closure list so closeAllOpenFds can
 	// wake any blocked recv()/send() on this fd at process exit.
@@ -283,7 +302,7 @@ function_result Am_Net_Socket_send_0(aobject * const this, aobject * bytes, cons
 	}
 
 //	printf("Sending: %s\n", array_holder->array_data);
-	int sent = send(s, a_holder->array_data + offset, length, 0);
+	int sent = send(s, a_holder->array_data + offset, length, AM_NET_SEND_FLAGS);
 
 	if (sent < 0)
 	{
@@ -477,6 +496,7 @@ function_result Am_Net_Socket_acceptNative_0(aobject * const this, aobject * cli
 		__throw_simple_exception("Unable to accept connection", "in Am_Net_Socket_acceptNative_0", &__result);
 		goto __exit;
 	}
+	am_net_no_sigpipe(client_socket);
 
 	printf("Accepted connection, client socket: %d\n", client_socket);
 	clientSocket->object_properties.class_object_properties.object_data.value.int_value = client_socket;

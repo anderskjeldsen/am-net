@@ -1,0 +1,140 @@
+namespace Am.Net
+{
+    /**
+     * Readiness for many sockets at once, and the non-blocking flag that makes
+     * it worth having.
+     *
+     * This is the primitive a reactor needs and `Socket` does not provide: one
+     * call that answers "which of these sockets can move now". Without it, a
+     * caller wanting N concurrent requests needs N blocked threads, which is
+     * what Am.Net's async surface does today — `AsyncSocketStream` suspends the
+     * caller and hands the work to a TaskScheduler IO worker, so concurrency
+     * costs a worker per request.
+     *
+     * Its own class rather than statics on `Socket`, because
+     * `implementationPlatforms` is a class-level directive: putting it here
+     * keeps `Socket`'s platform contract untouched and lets this capability be
+     * declared only where it exists.
+     *
+     * Implemented for libc and, separately, for bsdsocket.library on AmigaOS
+     * and MorphOS -- where the wait is `WaitSelect`, the non-blocking flag is
+     * an ioctl and there is no `getaddrinfo`. Those are real implementations,
+     * not recompiles, which is why select's shape was chosen for the portable
+     * one. A target not named here cannot LINK against this class at all, so
+     * anything that has to run everywhere must keep a path that does not
+     * reference it.
+     */
+    #implementationPlatforms "libc", "amigaos", "morphos-ppc"
+    native class SocketPoll
+    {
+        import Am.Lang
+
+        // Event bits. Deliberately our own values, translated in the native
+        // layer, because POLLIN and friends are not the same numbers
+        // everywhere.
+        static const READ: Int = 1
+        static const WRITE: Int = 2
+        static const ERROR: Int = 4
+
+        // Verdicts from the non-blocking send/receive below. Negative so a
+        // byte count can never be mistaken for a condition, and the same
+        // shape as Am.Net.Ssl.SslPollSession's, so a reactor can treat a
+        // plain and a TLS connection with one branch.
+        static const AGAIN: Int = -1
+        static const CLOSED: Int = -2
+        static const FAILED: Int = -3
+
+        /**
+         * Waits until at least one socket is ready, the timeout expires, or a
+         * signal interrupts the wait.
+         *
+         * `requested` holds the event bits to watch per socket, and `ready`
+         * receives what actually happened, one entry per socket, both indexed
+         * alongside `sockets`. `ready` is overwritten for every entry, so a
+         * stale value cannot be mistaken for readiness.
+         *
+         * @param timeoutMilliseconds below zero waits indefinitely, 0 polls
+         * @return the number of sockets with a non-zero `ready` entry, or 0 on
+         *         timeout. ERROR is reported in `ready`, not as a throw: one
+         *         dead socket among twenty must not fail the whole wait.
+         */
+        static native fun wait(sockets: Socket[], requested: Int[], ready: Int[], timeoutMilliseconds: Int): Int
+
+        /**
+         * `wait`, which also returns when another thread calls `wake` on the
+         * matching end. With no sockets it waits for the wake or the timeout.
+         * @return true when it was woken; call `drainWake` then
+         */
+        static native fun waitOrWake(sockets: Socket[], requested: Int[], ready: Int[],
+                                     timeoutMilliseconds: Int, wakeFd: Int): Bool
+
+        /**
+         * A way to interrupt a wait from another thread, since select cannot
+         * watch a thread's mailbox. Fills `fds` with a read end for
+         * `waitOrWake` and a write end for `wake`, as plain numbers that can
+         * be sent between threads. A pipe on libc; on AmigaOS and MorphOS a
+         * signal bit of the task that first waits on it, so only that task may
+         * call `waitOrWake` with it.
+         *
+         * @return false when none could be made: the caller has to poll instead
+         */
+        static native fun createWake(fds: Int[]): Bool
+
+        /** Makes a waitOrWake on the matching read end return. Never blocks. */
+        static native fun wake(writeFd: Int)
+
+        /** Clears the wake-ups so far. Call it after waitOrWake reports one. */
+        static native fun drainWake(readFd: Int)
+
+        /** Closes one end. */
+        static native fun closeWake(fd: Int)
+
+        /**
+         * The IPv4 address of `hostName`, as text. BLOCKS for the whole lookup,
+         * so it belongs on a thread of its own. Throws if the host is not found.
+         */
+        static native fun resolve(hostName: String): String
+
+        /**
+         * Turns O_NONBLOCK on or off. A reactor needs it on, so that connect,
+         * send and receive return immediately rather than parking the thread.
+         */
+        static native fun setNonBlocking(socket: Socket, enabled: Bool)
+
+        /**
+         * Starts a connection without waiting for it. Returns true when the
+         * connection completed immediately (a local peer can), false when it
+         * is in progress — poll for WRITE and then ask `connectError`.
+         */
+        static native fun startConnect(socket: Socket, hostName: String, port: Int): Bool
+
+        /**
+         * 0 when a connection that was in progress succeeded, otherwise the
+         * platform error number. Call it once the socket reports WRITE.
+         */
+        static native fun connectError(socket: Socket): Int
+
+        /**
+         * Sends what fits right now.
+         *
+         * `Socket.send` cannot be used on a non-blocking socket: it throws on
+         * any negative return, so EAGAIN -- the normal answer when the send
+         * buffer is momentarily full -- is indistinguishable from a broken
+         * connection. This reports it as AGAIN instead, and returns the bytes
+         * actually written so the caller can resume from there.
+         *
+         * @return bytes sent (possibly fewer than `length`), or AGAIN/FAILED
+         */
+        static native fun send(socket: Socket, bytes: UByte[], offset: Long, length: UInt): Int
+
+        /**
+         * Reads what is available right now.
+         *
+         * @return bytes read, CLOSED at end of stream, or AGAIN/FAILED. A
+         *         zero-length read is NOT returned as 0: select cannot report
+         *         hangup, so end of stream arrives as readability plus an
+         *         empty read, and a caller that saw 0 would spin.
+         */
+        static native fun receive(socket: Socket, bytes: UByte[], offset: Long, length: UInt): Int
+    }
+}

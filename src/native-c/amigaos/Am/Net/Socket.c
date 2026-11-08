@@ -323,7 +323,11 @@ static aobject *current_amlang_thread(void)
     return (aobject *) task->tc_UserData;
 }
 
-static int ensure_socket_base(void)
+// NOT static: SocketPoll.c has to join this same per-task bring-up. Without
+// it, a call made on a worker task dereferences whatever base the global
+// happens to hold and bsdsocket answers EBADF for a descriptor that is
+// perfectly valid in the task that created it.
+int am_net_ensure_socket_base(void)
 {
     aobject *thread;
     struct Library *lib;
@@ -548,7 +552,7 @@ function_result Am_Net_Socket_createSocket_0(aobject * const this, int addressFa
         __increase_reference_count(this);
     }
 
-    if (!ensure_socket_base()) {
+    if (!am_net_ensure_socket_base()) {
         __throw_simple_exception("Couldn't open bsdsocket.library v4", "in Am_Net_Socket_createSocket_0", &__result);
         goto __exit;
     }
@@ -873,7 +877,7 @@ function_result Am_Net_Socket_getLocalIpAddress_0(void)
 	char ip[64];
 	ip[0] = '\0';
 
-	if (ensure_socket_base()) {
+	if (am_net_ensure_socket_base()) {
 		int fd = socket(AF_INET, SOCK_DGRAM, 0);
 		if (fd >= 0) {
 			struct sockaddr_in peer;
@@ -915,7 +919,7 @@ function_result Am_Net_Socket_getLocalIpAddresses_0(void)
 	char list[512];
 	list[0] = '\0';
 
-	if (ensure_socket_base()) {
+	if (am_net_ensure_socket_base()) {
 		int fd = socket(AF_INET, SOCK_DGRAM, 0);
 		if (fd >= 0) {
 			static char ifbuf[4096];
@@ -959,7 +963,7 @@ function_result Am_Net_Socket_getLocalIpAddresses_0(void)
 
 	if (list[0] == '\0') {
 		// Fallback: single default-route address.
-		if (ensure_socket_base()) {
+		if (am_net_ensure_socket_base()) {
 			int fd = socket(AF_INET, SOCK_DGRAM, 0);
 			if (fd >= 0) {
 				struct sockaddr_in peer;

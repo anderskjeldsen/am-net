@@ -11,3 +11,9 @@
 #include <Am/Lang/UInt.h>
 #include <Am/Lang/UByte.h>
 #include <Am/Lang/Array.h>
+
+// Per-task bsdsocket.library bring-up, shared with SocketPoll.c. Opens the
+// library for the calling task if it has not already, installs the tc_Launch
+// handler that keeps the global SocketBase pointing at THIS task's base, and
+// returns non-zero on success. Idempotent.
+int am_net_ensure_socket_base(void);

@@ -11,3 +11,7 @@
 #include <Am/Lang/UInt.h>
 #include <Am/Lang/UByte.h>
 #include <Am/Lang/Array.h>
+
+// Per-task bsdsocket.library bring-up, shared with SocketPoll.c. Idempotent;
+// non-zero on success.
+int am_net_ensure_socket_base(void);
