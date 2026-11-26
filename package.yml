@@ -9,6 +9,12 @@ dependencies:
     tag: latest
     branch: master
     url: https://github.com/anderskjeldsen/am-lang-core.git
+  - id: am-tests
+    testOnly: true
+    realm: github
+    type: git-repo
+    tag: latest
+    url: https://github.com/anderskjeldsen/am-tests.git
 platforms:
   - id: libc
     abstract: true
@@ -96,7 +102,8 @@ buildTargets:
   - id: amigaos_docker
     platform: amigaos
     dockerBuild:
-      image: amiga-gcc
+      # gcc 13.4.0b; :latest is a different gcc on each machine.
+      image: amiga-gcc:13
       buildPath: /host
   - id: morphos-ppc_docker
     platform: morphos-ppc

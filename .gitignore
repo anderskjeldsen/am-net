@@ -6,3 +6,5 @@ examples/*/builds/*
 amlc.jar
 # amlc clones dependencies here at build time
 dependencies/
+test-builds/
+builds-v2/

@@ -1,0 +1,40 @@
+namespace Am.Net.Tests {
+
+    // One thread, loopback: the listen backlog completes the connect before
+    // accept() runs, so no second thread is needed.
+    class SocketLoopbackTests {
+        import Am.Lang
+        import Am.Net
+        import Am.Tests
+
+        test sendAndReceiveOverLoopback() {
+            var port = 47311
+            var server = Socket.create(AddressFamily.inet, SocketType.stream, ProtocolFamily.unspecified)
+            server.bind(port)
+            server.listen(1)
+            var client = Socket.create(AddressFamily.inet, SocketType.stream, ProtocolFamily.unspecified)
+            client.connect("127.0.0.1", port)
+            var peer = server.accept()
+
+            var hello: UByte[] = "hello".toBytes("UTF-8")
+            var sent = client.send(hello, 0L, 5UI)
+            Assert.assertEquals(5, sent.toInt())
+            var buf = new UByte[16]
+            var got = peer.receive(buf, 0L, 16UI)
+            Assert.assertEquals(5, got.toInt())
+            Assert.assertEquals(104, buf[0].toInt())
+            Assert.assertEquals(111, buf[4].toInt())
+
+            var reply: UByte[] = "ok".toBytes("UTF-8")
+            peer.send(reply, 0L, 2UI)
+            var buf2 = new UByte[4]
+            var got2 = client.receive(buf2, 0L, 4UI)
+            Assert.assertEquals(2, got2.toInt())
+            Assert.assertEquals(107, buf2[1].toInt())
+
+            client.close()
+            peer.close()
+            server.close()
+        }
+    }
+}
