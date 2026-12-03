@@ -248,6 +248,14 @@ static void install_launch_handler(struct bsd_task_node *node)
     if (node == NULL || node->launch_installed) {
         return;
     }
+#ifdef __WARPOS__
+    // amigaos-wos: tc_Launch is 68k code run by exec's dispatcher; ours is
+    // PowerPC code, and the threads are PPC tasks that exec's dispatcher does
+    // not switch between anyway. The global SocketBase is therefore whatever
+    // the thread that opened bsdsocket last wrote: correct as long as one
+    // thread at a time does the networking (the IO worker).
+    node->launch_installed = 1;
+#else
     Forbid();
     if (node->task != NULL) {
         node->task->tc_Launch = (APTR) bsdsocket_launch;
@@ -255,6 +263,7 @@ static void install_launch_handler(struct bsd_task_node *node)
         node->launch_installed = 1;
     }
     Permit();
+#endif
 }
 
 // #runOnStartup hook — invoked from generated startup.c BEFORE
@@ -277,12 +286,16 @@ function_result Am_Net_Socket_captureMainSocketBase_0(void)
     function_result __result = { .has_return_value = false };
     main_socket_base = SocketBase;
     struct Task *main_task = FindTask(NULL);
+#ifndef __WARPOS__      /* see install_launch_handler */
     if (main_task != NULL) {
         Forbid();
         main_task->tc_Launch = (APTR) bsdsocket_launch;
         main_task->tc_Flags |= TF_LAUNCH;
         Permit();
     }
+#else
+    (void) main_task;
+#endif
     return __result;
 }
 
