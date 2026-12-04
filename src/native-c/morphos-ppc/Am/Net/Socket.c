@@ -37,6 +37,7 @@
 // When am-net is used standalone, this is the sole owner.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <proto/exec.h>
@@ -71,6 +72,7 @@ struct bsd_task_node {
 // Am_Net_Socket_captureMainSocketBase_0 below. tc_Launch falls back to
 // this for any task that doesn't have its own bsd_task_list entry.
 static struct Library *main_socket_base = NULL;
+static struct Task *main_socket_task = NULL;
 
 static struct bsd_task_node *bsd_task_list = NULL;
 
@@ -238,9 +240,10 @@ int am_net_ensure_socket_base(void)
     // each dispatch into this worker swaps the global to its own
     // base, then store the global now (we're on the worker).
     thread = current_amlang_thread();
-    if (thread == NULL) {
+    if (thread == NULL || (main_socket_base != NULL && FindTask(NULL) == main_socket_task)) {
         // Main task — already wired by captureMainSocketBase. Nothing
-        // to do.
+        // to do. Under the isolate model main has a tc_UserData too, so
+        // that does not tell.
         return 1;
     }
     if (bsd_task_is_registered(thread)) {
@@ -674,6 +677,39 @@ __exit: ;
     return __result;
 }
 
+// Undo the main task's side at program exit (atexit). The main task is the
+// Shell's own process when the program was started from one, and it outlives
+// us: with tc_Launch left in place, the next dispatch after the program is
+// unloaded runs freed memory. A library base main opened itself is closed
+// here too; one that was there before main() belongs to whoever opened it.
+static void unhook_main_task(void)
+{
+    struct Task *me = FindTask(NULL);
+    struct Library *opened = NULL;
+    struct bsd_task_node *n;
+    if (me != main_socket_task) {
+        return;
+    }
+    Forbid();
+    if (me->tc_Launch == (APTR) bsdsocket_launch) {
+        me->tc_Flags &= ~TF_LAUNCH;
+        me->tc_Launch = NULL;
+    }
+    for (n = bsd_task_list; n != NULL; n = n->next) {
+        if (n->task == me) {
+            opened = n->socket_base;
+            n->socket_base = NULL;
+            n->task = NULL;
+            n->launch_installed = 0;
+        }
+    }
+    SocketBase = main_socket_base;
+    Permit();
+    if (opened != NULL) {
+        CloseLibrary(opened);
+    }
+}
+
 // #runOnStartup hook — invoked from generated startup.c before
 // user main() runs. Two things:
 //   1. Stash whatever SocketBase value the main task's startup left
@@ -693,12 +729,14 @@ function_result Am_Net_Socket_captureMainSocketBase_0(void)
     function_result __result = { .has_return_value = false };
     main_socket_base = SocketBase;
     struct Task *main_task = FindTask(NULL);
+    main_socket_task = main_task;
     if (main_task != NULL) {
         Forbid();
         main_task->tc_Launch = (APTR) bsdsocket_launch;
         main_task->tc_Flags |= TF_LAUNCH;
         Permit();
     }
+    atexit(unhook_main_task);
     return __result;
 }
 

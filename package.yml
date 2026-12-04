@@ -24,7 +24,9 @@ platforms:
     asmCommand: vasmm68k_mot
     additionalHeaders:
     additionalAsmSources:
-    additionalCSources: 
+    additionalCSources:
+      - inputFilename: am_net_socket_base.c
+        outputFilename: am_net_socket_base.o
     additionalIncludePaths:
     gccAdditionalOptions:
       - -noixemul     

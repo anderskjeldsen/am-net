@@ -23,7 +23,7 @@
 // silent peer-close during the TLS handshake.
 //
 // SocketBase ownership:
-//   We declare it WEAK here so that when am-ssl is also linked, am-ssl's
+//   It is declared WEAK (in am_net_socket_base.c) so that when am-ssl is also linked, am-ssl's
 //   strong definition (in src/native-c/amigaos/amissl_init.c) wins and
 //   both libraries use the *same* SocketBase. When am-net is used
 //   standalone (no am-ssl), am-net's weak definition is the only one
@@ -35,6 +35,7 @@
 //   so calling OpenLibrary again later from am-ssl is safe.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <proto/exec.h>
 #include <proto/socket.h>
@@ -46,7 +47,7 @@
 
 #include <exec/tasks.h>
 
-__attribute__((weak)) struct Library *SocketBase = NULL;
+extern struct Library *SocketBase;   // am_net_socket_base.c
 
 // bsdsocket's non-blocking-toggle ioctl. Normally provided by the
 // socket headers above (same family as SIOCGIFCONF); guarded so a
@@ -125,6 +126,7 @@ struct bsd_task_node {
 // has a chance to overwrite the global, so the worker's finalizer
 // can restore it before amisslauto's destructor closes it.
 static struct Library *main_socket_base = NULL;
+static struct Task *main_socket_task = NULL;
 
 static struct bsd_task_node *bsd_task_list = NULL;
 
@@ -266,6 +268,39 @@ static void install_launch_handler(struct bsd_task_node *node)
 #endif
 }
 
+// Undo the main task's side at program exit (atexit). The main task is the
+// Shell's own process when the program was started from one, and it outlives
+// us: with tc_Launch left in place, the next dispatch after the program is
+// unloaded runs freed memory. A library base main opened itself is closed
+// here too; one that was there before main() belongs to whoever opened it.
+static void unhook_main_task(void)
+{
+    struct Task *me = FindTask(NULL);
+    struct Library *opened = NULL;
+    struct bsd_task_node *n;
+    if (me != main_socket_task) {
+        return;
+    }
+    Forbid();
+    if (me->tc_Launch == (APTR) bsdsocket_launch) {
+        me->tc_Flags &= ~TF_LAUNCH;
+        me->tc_Launch = NULL;
+    }
+    for (n = bsd_task_list; n != NULL; n = n->next) {
+        if (n->task == me) {
+            opened = n->socket_base;
+            n->socket_base = NULL;
+            n->task = NULL;
+            n->launch_installed = 0;
+        }
+    }
+    SocketBase = main_socket_base;
+    Permit();
+    if (opened != NULL) {
+        CloseLibrary(opened);
+    }
+}
+
 // #runOnStartup hook — invoked from generated startup.c BEFORE
 // user main() runs, AFTER class init / static-property setup, so
 // `amisslauto`'s constructor has already opened bsdsocket on the
@@ -286,6 +321,7 @@ function_result Am_Net_Socket_captureMainSocketBase_0(void)
     function_result __result = { .has_return_value = false };
     main_socket_base = SocketBase;
     struct Task *main_task = FindTask(NULL);
+    main_socket_task = main_task;
 #ifndef __WARPOS__      /* see install_launch_handler */
     if (main_task != NULL) {
         Forbid();
@@ -296,6 +332,7 @@ function_result Am_Net_Socket_captureMainSocketBase_0(void)
 #else
     (void) main_task;
 #endif
+    atexit(unhook_main_task);
     return __result;
 }
 
@@ -378,8 +415,9 @@ int am_net_ensure_socket_base(void)
     // worker task) so calls between here and the first
     // context-switch see the right one.
     thread = current_amlang_thread();
-    if (thread == NULL) {
-        // Main task — already covered by amisslauto. Nothing to do.
+    if (thread == NULL || (main_socket_base != NULL && FindTask(NULL) == main_socket_task)) {
+        // Main task — already covered by amisslauto. Nothing to do. Under the
+        // isolate model main has a tc_UserData too, so that does not tell.
         return 1;
     }
     if (bsd_task_is_registered(thread)) {
