@@ -82,9 +82,18 @@ platforms:
   - id: aros
     abstract: true
     extends: libc
+    # am_net_aros.h/.c: one bsdsocket.library base per task (AROSTCP's bases
+    # only work in the task that opened them), plus getaddrinfo/freeaddrinfo/
+    # inet_ntop, which no AROS link archive provides. Applications no longer
+    # need an aros_bsdsocket_shim.c of their own.
+    additionalHeaders:
+      - am_net_aros.h
+    additionalCSources:
+      - inputFilename: am_net_aros.c
+        outputFilename: am_net_aros.o
     gccAdditionalLibraries:
-      # AROS routes BSD sockets through bsdsocket.library; libnet.a carries
-      # the stubs AND the SocketBase global they dispatch through.
+      # AROS routes BSD sockets through bsdsocket.library; libnet.a's autoinit
+      # opens the main task's base (the SocketBase global).
       - net
 
   - id: aros-arm64

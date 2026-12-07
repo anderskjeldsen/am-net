@@ -24,7 +24,7 @@ namespace Am.Net
      * anything that has to run everywhere must keep a path that does not
      * reference it.
      */
-    #implementationPlatforms "libc", "amigaos", "morphos-ppc"
+    #implementationPlatforms "libc", "amigaos", "morphos-ppc", "aros"
     native class SocketPoll
     {
         import Am.Lang
