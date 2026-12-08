@@ -602,3 +602,36 @@ function_result Am_Net_Socket_setReceiveTimeoutNative_0(aobject * const this, in
 	}
 	return __result;
 }
+
+// release/obtain on libc: a descriptor is valid in every thread, so the id is
+// the descriptor and only ownership moves.
+function_result Am_Net_Socket_releaseNative_0(aobject * const this)
+{
+	function_result __result = { .has_return_value = true };
+	bool __returning = false;
+	int s = this->object_properties.class_object_properties.object_data.value.int_value;
+	if (s < 0) {
+		__throw_simple_exception("Socket not created", "in Am_Net_Socket_releaseNative_0", &__result);
+		goto __exit;
+	}
+	am_net_unregister_fd(s);
+	this->object_properties.class_object_properties.object_data.value.int_value = -1;
+	__result.return_value.value.int_value = s;
+	__result.return_value.flags = PRIMITIVE_INT;
+__exit: ;
+	return __result;
+}
+
+function_result Am_Net_Socket_obtainNative_0(aobject * const this, int id)
+{
+	function_result __result = { .has_return_value = false };
+	bool __returning = false;
+	if (id < 0) {
+		__throw_simple_exception("No socket with that id", "in Am_Net_Socket_obtainNative_0", &__result);
+		goto __exit;
+	}
+	this->object_properties.class_object_properties.object_data.value.int_value = id;
+	am_net_register_fd(id);
+__exit: ;
+	return __result;
+}

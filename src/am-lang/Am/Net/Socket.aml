@@ -125,6 +125,41 @@ namespace Am.Net
 
         native fun close()
 
+        /**
+         * Gives this connected socket up so another thread can take it with Socket.obtain(),
+         * the way a server's accepting thread hands a connection to a worker. Afterwards this
+         * object no longer owns the socket: close() and release do nothing to it.
+         *
+         * On AmigaOS and MorphOS a socket belongs to the task that made it (each task has its
+         * own bsdsocket.library base), so this is ReleaseSocket() and the id is bsdsocket's.
+         * Elsewhere the id is the descriptor itself, which is valid in every thread.
+         * @return The id to pass to Socket.obtain(); exactly one obtain may use it
+         * @throws Exception if the socket cannot be released
+         */
+        fun release(): Int {
+            return this.releaseNative()
+        }
+
+        private native fun releaseNative(): Int
+
+        /**
+         * Takes up a TCP socket another thread gave up with release(). The calling thread owns
+         * it from then on.
+         * @param id What release() returned
+         * @return The socket, connected as it was
+         * @throws Exception if there is no socket with that id
+         */
+        static fun obtain(id: Int): Socket {
+            var socket = new Socket()
+            socket.addressFamily = AddressFamily.inet
+            socket.socketType = SocketType.stream
+            socket.protocolFamily = ProtocolFamily.unspecified
+            socket.obtainNative(id)
+            return socket
+        }
+
+        private native fun obtainNative(id: Int)
+
         // Best-effort detection of this machine's own LAN/internet IP
         // — the address a peer on the network would reach us on. Works
         // uniformly across libc (Linux/macOS) and bsdsocket

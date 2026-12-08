@@ -910,3 +910,52 @@ function_result Am_Net_Socket_setReceiveTimeoutNative_0(aobject * const this, in
 	}
 	return __result;
 }
+
+// release/obtain on bsdsocket: a socket belongs to the task (library base)
+// that made it. ReleaseSocket() parks it in the stack under a unique id, and
+// ObtainSocket() in another task's base takes it from there, as an inetd does.
+#ifndef UNIQUE_ID
+#define UNIQUE_ID (-1)
+#endif
+function_result Am_Net_Socket_releaseNative_0(aobject * const this)
+{
+    function_result __result = { .has_return_value = true };
+    bool __returning = false;
+    int s = this->object_properties.class_object_properties.object_data.value.int_value;
+    LONG id;
+    if (s < 0) {
+        __throw_simple_exception("Socket not created", "in Am_Net_Socket_releaseNative_0", &__result);
+        goto __exit;
+    }
+    id = ReleaseSocket(s, UNIQUE_ID);
+    if (id < 0) {
+        __throw_simple_exception("ReleaseSocket failed", "in Am_Net_Socket_releaseNative_0", &__result);
+        goto __exit;
+    }
+    am_net_unregister_fd(s);
+    this->object_properties.class_object_properties.object_data.value.int_value = -1;
+    __result.return_value.value.int_value = (int) id;
+    __result.return_value.flags = PRIMITIVE_INT;
+__exit: ;
+    return __result;
+}
+
+function_result Am_Net_Socket_obtainNative_0(aobject * const this, int id)
+{
+    function_result __result = { .has_return_value = false };
+    bool __returning = false;
+    LONG s;
+    if (!am_net_ensure_socket_base()) {
+        __throw_simple_exception("Couldn't open bsdsocket.library v4", "in Am_Net_Socket_obtainNative_0", &__result);
+        goto __exit;
+    }
+    s = ObtainSocket(id, AF_INET, SOCK_STREAM, 0);
+    if (s < 0) {
+        __throw_simple_exception("ObtainSocket failed: no socket with that id", "in Am_Net_Socket_obtainNative_0", &__result);
+        goto __exit;
+    }
+    this->object_properties.class_object_properties.object_data.value.int_value = (int) s;
+    am_net_register_fd((int) s);
+__exit: ;
+    return __result;
+}
