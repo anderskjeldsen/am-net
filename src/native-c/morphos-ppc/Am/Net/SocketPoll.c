@@ -35,6 +35,12 @@
 #include <netinet/in.h>
 #include <netdb.h>
 
+/* Every bsdsocket call below goes through the calling task's own base (Socket.c,
+   Redmine #1160). After the includes, so proto/socket.h's declaration of the
+   global is untouched. */
+extern struct Library *am_net_task_socket_base(void);
+#define SocketBase am_net_task_socket_base()
+
 /* Our stable event bits; the AmLang side declares the same numbers. */
 #define AMNET_POLL_READ  1
 #define AMNET_POLL_WRITE 2
