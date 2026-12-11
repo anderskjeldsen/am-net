@@ -46,6 +46,9 @@
 #include <net/if.h>
 
 #include <exec/tasks.h>
+#ifdef __WARPOS__
+#include <wos/wos.h>      // wos_set_socket_base: each thread's own bsdsocket base
+#endif
 
 extern struct Library *SocketBase;   // am_net_socket_base.c
 
@@ -253,9 +256,9 @@ static void install_launch_handler(struct bsd_task_node *node)
 #ifdef __WARPOS__
     // amigaos-wos: tc_Launch is 68k code run by exec's dispatcher; ours is
     // PowerPC code, and the threads are PPC tasks that exec's dispatcher does
-    // not switch between anyway. The global SocketBase is therefore whatever
-    // the thread that opened bsdsocket last wrote: correct as long as one
-    // thread at a time does the networking (the IO worker).
+    // not switch between anyway. Not needed either: each thread's base lives
+    // in its WarpOS thread record (am_net_ensure_socket_base), so the global
+    // is never swapped. Not reached on WarpOS; kept for the one call site.
     node->launch_installed = 1;
 #else
     Forbid();
@@ -382,6 +385,36 @@ int am_net_ensure_socket_base(void)
     aobject *thread;
     struct Library *lib;
     struct Task *task;
+
+#ifdef __WARPOS__
+    // amigaos-wos (#433): no tc_Launch hook to swap the global per task (it
+    // would have to be 68k code). Each thread keeps its own base in its WarpOS
+    // thread record instead, and every bsdsocket call of warpos-dev's
+    // inline/bsdsocket.h goes through wos_socket_base(): the thread's own base,
+    // else the global. The global stays main's: amisslauto's, or opened here
+    // by main. A worker never writes it.
+    thread = current_amlang_thread();
+    if (thread == NULL || FindTask(NULL) == main_socket_task) {
+        if (SocketBase == NULL) {
+            SocketBase = OpenLibrary((STRPTR)"bsdsocket.library", 4);
+            if (SocketBase == NULL) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    if (bsd_task_is_registered(thread)) {
+        return 1;
+    }
+    lib = OpenLibrary((STRPTR)"bsdsocket.library", 4);
+    if (lib == NULL) {
+        return 0;
+    }
+    bsd_task_register(thread, lib, FindTask(NULL));
+    wos_set_socket_base(lib);
+    Am_Net_Socket_f_nativeInit_0();
+    return 1;
+#endif
 
     // Legacy path: the global SocketBase isn't set yet (no
     // amisslauto, never opened by main). Open from this task to
@@ -537,6 +570,11 @@ function_result Am_Net_Socket_closeBsdsocketForThread_0()
     struct Library *to_close = NULL;
     if (node != NULL) {
         to_close = node->socket_base;
+#ifdef __WARPOS__
+        // No tc_Launch was installed (see install_launch_handler); the thread
+        // goes back to the global before its base is closed below.
+        wos_set_socket_base(NULL);
+#else
         Forbid();
         if (node->task != NULL && node->launch_installed) {
             node->task->tc_Flags &= ~TF_LAUNCH;
@@ -544,6 +582,7 @@ function_result Am_Net_Socket_closeBsdsocketForThread_0()
             node->launch_installed = 0;
         }
         Permit();
+#endif
     }
     if (bsd_task_unregister(thread)) {
         if (to_close != NULL) {
