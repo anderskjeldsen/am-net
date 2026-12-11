@@ -26,15 +26,23 @@
 //   bsdsocket code (typically as a LineF in trance.library because
 //   the corrupted slot is read as a function pointer).
 //
-//   This mirrors the AmiSSL/m68k bug the amigaos port already handles.
-//   Same Exec API on MorphOS, same fix: a per-task tc_Launch handler
-//   swaps the global `SocketBase` to the task's own base on every
-//   dispatch into the task, and each AmLang worker that touches
-//   bsdsocket does its own OpenLibrary + SetErrnoPtr the first time.
+//   Each AmLang worker that touches bsdsocket does its own OpenLibrary +
+//   SetErrnoPtr the first time (am_net_ensure_socket_base), and every
+//   bsdsocket call must then go through THAT task's base.
 //
-// SocketBase is WEAK so that if a future am-ssl-style helper provides
-// a strong definition, both libraries share the same global pointer.
-// When am-net is used standalone, this is the sole owner.
+//   The amigaos port does this with a tc_Launch hook that swaps the global
+//   SocketBase on every dispatch. MorphOS never calls that hook for these
+//   tasks (checked on MorphOS 3.21: a counter in the hook stayed at 0), so
+//   every task called bsdsocket through whichever base was stored last, i.e.
+//   another task's. Two workers doing that at once corrupted the TCP stack's
+//   wait lists and froze the machine (Redmine #1160). Here `SocketBase` is
+//   instead a macro, defined below and in every morphos-ppc native that calls
+//   bsdsocket, that looks the calling task's base up on each call
+//   (am_net_task_socket_base).
+//
+// The global SocketBase is WEAK so that if a future am-ssl-style helper
+// provides a strong definition, both libraries share the same pointer. It is
+// only the fallback now: the base of a task that has no entry of its own.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +61,10 @@
 
 __attribute__((weak)) struct Library *SocketBase = NULL;
 
+// The global itself, for the code below that sets or reads it as such; once
+// the SocketBase macro is defined, the name means the calling task's base.
+static struct Library **const global_socket_base = &SocketBase;
+
 // Per-AmLang-Thread tracker of "this task has called OpenLibrary on
 // bsdsocket.library and we owe it one CloseLibrary at task exit". See
 // the amigaos sibling file for the full rationale — the contract is
@@ -69,8 +81,8 @@ struct bsd_task_node {
 };
 
 // Captured at #runOnStartup from the main task — see
-// Am_Net_Socket_captureMainSocketBase_0 below. tc_Launch falls back to
-// this for any task that doesn't have its own bsd_task_list entry.
+// Am_Net_Socket_captureMainSocketBase_0 below. am_net_task_socket_base()
+// gives it to main when main has no bsd_task_list entry of its own.
 static struct Library *main_socket_base = NULL;
 static struct Task *main_socket_task = NULL;
 
@@ -122,41 +134,12 @@ static struct bsd_task_node *bsd_task_lookup_node(aobject *thread)
     return found;
 }
 
-// tc_Launch handler — Exec invokes this every time the task gets the
-// CPU. Walk bsd_task_list to find the entry whose `task` matches and
-// swap the global SocketBase to that entry's per-task base. Falls
-// back to main_socket_base so the main task (which has no entry)
-// still has a valid global on dispatch.
-static void bsdsocket_launch(void)
-{
-    struct Task *me = SysBase->ThisTask;
-    if (me == NULL) {
-        return;
-    }
-    struct bsd_task_node *n;
-    for (n = bsd_task_list; n != NULL; n = n->next) {
-        if (n->task == me) {
-            SocketBase = n->socket_base;
-            return;
-        }
-    }
-    if (main_socket_base != NULL) {
-        SocketBase = main_socket_base;
-    }
-}
-
+// No tc_Launch hook on MorphOS (see the top of the file): the base is looked
+// up per call instead. Kept as a no-op so the bring-up below reads the same as
+// the amigaos copy.
 static void install_launch_handler(struct bsd_task_node *node)
 {
-    if (node == NULL || node->launch_installed) {
-        return;
-    }
-    Forbid();
-    if (node->task != NULL) {
-        node->task->tc_Launch = (APTR) bsdsocket_launch;
-        node->task->tc_Flags |= TF_LAUNCH;
-        node->launch_installed = 1;
-    }
-    Permit();
+    (void) node;
 }
 
 static int bsd_task_unregister(aobject *thread)
@@ -183,6 +166,38 @@ static int bsd_task_unregister(aobject *thread)
     }
     return removed;
 }
+
+// The bsdsocket.library base of the calling task: the one it opened itself
+// (registered by am_net_ensure_socket_base), else main's, else the global.
+// Every bsdsocket call in the morphos-ppc natives goes through this, via the
+// SocketBase macro below. Not static: SocketPoll.c and am-web-server's
+// ServerSocket.c define the same macro.
+struct Library *am_net_task_socket_base(void)
+{
+    struct Task *me = FindTask(NULL);
+    struct bsd_task_node *n;
+    struct Library *base = NULL;
+    Forbid();
+    for (n = bsd_task_list; n != NULL; n = n->next) {
+        if (n->task == me && n->socket_base != NULL) {
+            base = n->socket_base;
+            break;
+        }
+    }
+    Permit();
+    if (base != NULL) {
+        return base;
+    }
+    if (me == main_socket_task && main_socket_base != NULL) {
+        return main_socket_base;
+    }
+    return *global_socket_base;
+}
+
+// From here on every bsdsocket call (proto/socket.h's inlines name
+// SocketBase) uses the calling task's base. Code that means the global
+// itself writes *global_socket_base.
+#define SocketBase am_net_task_socket_base()
 
 // Look up the AmLang Thread the current task is running on. Set by
 // Am.Threading.Thread's _InitTask via tc_UserData on MorphOS too
@@ -211,9 +226,9 @@ int am_net_ensure_socket_base(void)
 
     // Legacy path: the global SocketBase isn't set yet (no main-task
     // opener has run). Open from this task to bootstrap.
-    if (SocketBase == NULL) {
-        SocketBase = OpenLibrary((STRPTR)"bsdsocket.library", 4);
-        if (SocketBase == NULL) {
+    if (*global_socket_base == NULL) {
+        *global_socket_base = OpenLibrary((STRPTR)"bsdsocket.library", 4);
+        if (*global_socket_base == NULL) {
             return 0;
         }
         // bsdsocket per-task contract: tell the library where THIS
@@ -224,7 +239,7 @@ int am_net_ensure_socket_base(void)
         thread = current_amlang_thread();
         if (thread != NULL && !bsd_task_is_registered(thread)) {
             task = FindTask(NULL);
-            bsd_task_register(thread, SocketBase, task);
+            bsd_task_register(thread, *global_socket_base, task);
             install_launch_handler(bsd_task_lookup_node(thread));
             Am_Net_Socket_f_nativeInit_0();
         }
@@ -236,9 +251,10 @@ int am_net_ensure_socket_base(void)
     // do. For an AmLang worker, do THIS task's own OpenLibrary +
     // SetErrnoPtr so bsdsocket initialises the worker's per-task slot.
     // The returned base MAY differ from the main task's under
-    // Roadshow/Miami-style stacks; capture it, install tc_Launch so
-    // each dispatch into this worker swaps the global to its own
-    // base, then store the global now (we're on the worker).
+    // Roadshow/Miami-style stacks; register it, and from then on
+    // am_net_task_socket_base() hands it to this task's calls. The
+    // global is left alone: it is what tasks without a base of their
+    // own fall back on.
     thread = current_amlang_thread();
     if (thread == NULL || (main_socket_base != NULL && FindTask(NULL) == main_socket_task)) {
         // Main task — already wired by captureMainSocketBase. Nothing
@@ -256,8 +272,7 @@ int am_net_ensure_socket_base(void)
     task = FindTask(NULL);
     bsd_task_register(thread, lib, task);
     install_launch_handler(bsd_task_lookup_node(thread));
-    SocketBase = lib;
-    SetErrnoPtr(&errno, sizeof(errno));
+    SetErrnoPtr(&errno, sizeof(errno));   // through lib: this task is registered now
     // Hand control back to AmLang so the Thread.addFinalizer call is
     // a real lambda registration through the normal codegen path.
     Am_Net_Socket_f_nativeInit_0();
@@ -677,11 +692,9 @@ __exit: ;
     return __result;
 }
 
-// Undo the main task's side at program exit (atexit). The main task is the
-// Shell's own process when the program was started from one, and it outlives
-// us: with tc_Launch left in place, the next dispatch after the program is
-// unloaded runs freed memory. A library base main opened itself is closed
-// here too; one that was there before main() belongs to whoever opened it.
+// Undo the main task's side at program exit (atexit). A library base main
+// opened itself is closed here; one that was there before main() belongs to
+// whoever opened it. (No tc_Launch hook to remove on MorphOS: none is set.)
 static void unhook_main_task(void)
 {
     struct Task *me = FindTask(NULL);
@@ -691,10 +704,6 @@ static void unhook_main_task(void)
         return;
     }
     Forbid();
-    if (me->tc_Launch == (APTR) bsdsocket_launch) {
-        me->tc_Flags &= ~TF_LAUNCH;
-        me->tc_Launch = NULL;
-    }
     for (n = bsd_task_list; n != NULL; n = n->next) {
         if (n->task == me) {
             opened = n->socket_base;
@@ -703,7 +712,7 @@ static void unhook_main_task(void)
             n->launch_installed = 0;
         }
     }
-    SocketBase = main_socket_base;
+    *global_socket_base = main_socket_base;
     Permit();
     if (opened != NULL) {
         CloseLibrary(opened);
@@ -711,31 +720,19 @@ static void unhook_main_task(void)
 }
 
 // #runOnStartup hook — invoked from generated startup.c before
-// user main() runs. Two things:
-//   1. Stash whatever SocketBase value the main task's startup left
-//      behind (if any). tc_Launch uses this as the fallback for
-//      tasks that don't have their own bsd_task_list entry.
-//   2. Install tc_Launch on the main task so every dispatch INTO
-//      main restores `SocketBase = main_socket_base` — race-free
-//      against worker writes to the global.
+// user main() runs. Stashes whatever SocketBase value the main task's
+// startup left behind (if any) and which task main is:
+// am_net_task_socket_base() gives main that base.
 //
 // On MorphOS we don't have an amisslauto-style constructor that
 // pre-opens bsdsocket; SocketBase may still be NULL at this point.
 // That's fine — `ensure_socket_base` on first use from any task
-// handles the lazy open, and once any task has opened it the
-// global is non-NULL for the rest of process lifetime.
+// handles the lazy open.
 function_result Am_Net_Socket_captureMainSocketBase_0(void)
 {
     function_result __result = { .has_return_value = false };
-    main_socket_base = SocketBase;
-    struct Task *main_task = FindTask(NULL);
-    main_socket_task = main_task;
-    if (main_task != NULL) {
-        Forbid();
-        main_task->tc_Launch = (APTR) bsdsocket_launch;
-        main_task->tc_Flags |= TF_LAUNCH;
-        Permit();
-    }
+    main_socket_base = *global_socket_base;
+    main_socket_task = FindTask(NULL);
     atexit(unhook_main_task);
     return __result;
 }
@@ -743,11 +740,10 @@ function_result Am_Net_Socket_captureMainSocketBase_0(void)
 // Counterpart to the per-task `OpenLibrary` in `ensure_socket_base`.
 // Reached via the Thread finalizer that nativeInit() registered, so
 // the call site is on the same task that opened. We:
-//   1. Clear tc_Launch + TF_LAUNCH on the worker (the node is about
-//      to be freed and the task itself is exiting).
+//   1. Clear tc_Launch + TF_LAUNCH on the worker if one was ever set
+//      (never on MorphOS now; kept in step with the amigaos copy).
 //   2. CloseLibrary on the PER-TASK base captured in the node — not
-//      the global SocketBase, which the main task's tc_Launch handler
-//      restores on its next dispatch.
+//      the global SocketBase.
 function_result Am_Net_Socket_closeBsdsocketForThread_0(void)
 {
     function_result __result = { .has_return_value = false };
