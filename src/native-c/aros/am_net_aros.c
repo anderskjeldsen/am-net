@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <aros/libcall.h>
+#include <aros/symbolsets.h>
 #include <bsdsocket/socketbasetags.h>
 #include <exec/tasks.h>
 #include <utility/tagitem.h>
@@ -34,6 +35,18 @@ void am_net_aros_set_main_task(void)
     am_net_main_task = FindTask(NULL);
     Permit();
 }
+
+/* Constructors run on the main task before main(), as libnet's autoinit
+ * does, so main is known even where Socket's #runOnStartup hook is not
+ * called (amlc's generated test runner calls no such hooks). Without this
+ * the first task to use a socket was taken to be main: a worker thread then
+ * used main's base, socket() failed in it, and its entry was never removed,
+ * so a later task at the same address inherited a base it did not own. */
+static void am_net_aros_main_ctor(void)
+{
+    am_net_aros_set_main_task();
+}
+ADD2CTORS(am_net_aros_main_ctor, 0);
 
 static void am_net_close_task_base(struct am_net_task_base *entry)
 {
@@ -99,13 +112,9 @@ struct Library *am_net_aros_socket_base(void)
 
     pthread_once(&am_net_key_once, am_net_make_key);
 
-    /* The main task uses the base libnet's autoinit opened for it. Socket's
-     * #runOnStartup hook names the main task; without it, the first task to
-     * ask is taken to be main, as AmLang starts no thread before then. */
+    /* The main task uses the base libnet's autoinit opened for it; the
+     * constructor above names it. Any other task opens a base of its own. */
     Forbid();
-    if (am_net_main_task == NULL) {
-        am_net_main_task = me;
-    }
     int claim_global = me == am_net_main_task && SocketBase != NULL;
     Permit();
 
